@@ -12,7 +12,9 @@ export interface DexConfig {
   kind: 'univ2' | 'univ3' | 'orderbook'
   factory: Address
   router: Address // must be setAllowedTarget(true) on the executor
-  feeBps: bigint
+  feeBps: bigint // univ2 fee; univ3 uses per-pool tiers (see v3Fees)
+  quoter?: Address // univ3 QuoterV2 (exact-input sizing)
+  v3Fees?: number[] // univ3 fee tiers present (uint24: 500/3000/10000)
 }
 
 export interface ChainConfig {
@@ -31,17 +33,15 @@ export interface ChainConfig {
 const TODO = '0x0000000000000000000000000000000000000000' as Address
 
 /**
- * HyperEVM. VERIFIED on-chain 2026-07-13: chainId 999 (0x3e7), public RPC live.
- * Addresses below marked TODO must be pulled from each protocol's docs / the explorer and
- * confirmed to have code before going live — NEVER trust an un-verified hex here (fund loss).
+ * HyperEVM. Addresses below are **VERIFIED on-chain 2026-07-13** (getCode + probe calls; see
+ * scripts/verify-hyperevm.ts + verify2-hyperevm.ts). Notably the official HyperSwap docs listed
+ * a V2 factory/router that had NO CODE — the real live pair came from the router's factory().
+ * That is exactly why every address is verified, never trusted from docs.
  *
- * Flash-loan source = **HyperLend** (Aave-v3-style), NOT Morpho. ⚠️ This means the on-chain
- * executor's callback must be Aave's `executeOperation` (owed = assets + premium), not Morpho's
- * `onMorphoFlashLoan` (owed = assets). See docs/00 §flash-loan and contracts TODO.
- *
- * DEX reality: HyperSwap (Uniswap V2 + V3 fork) and KittenSwap (Velodrome-style: volatile
- * x*y=k + stable). amm.ts/detect.ts cover **univ2 + KittenSwap-volatile** only; the bulk of
- * liquidity is HyperSwap **V3** (concentrated) → those pools need a CL quoter via `simulate`.
+ * Flash-loan source = **HyperLend** (Aave-v3-style Pool, cross-validated via ADDRESSES_PROVIDER).
+ * The executor uses Aave's `executeOperation` (owed = amount + premium). One gap remains:
+ * HyperSwap V3 **QuoterV2** (not yet located) — the V3 price-read path is validated live via
+ * slot0, but exact-input sizing needs the quoter (fill it before relying on V3 simulate).
  */
 export const HYPEREVM: ChainConfig = {
   name: 'hyperevm',
@@ -49,15 +49,30 @@ export const HYPEREVM: ChainConfig = {
   rpcUrl: process.env.HYPEREVM_RPC_URL ?? 'https://rpc.hyperliquid.xyz/evm', // public fallback; use a dedicated node live
   wsUrl: process.env.HYPEREVM_WS_URL,
   morpho: TODO, // unused on HyperEVM (no confirmed 0-fee source)
-  aavePool: TODO, // HyperLend Pool (Aave-v3-style) — fill from hyperlend docs; owed = amount + premium
+  aavePool: '0x00A89d7a5A02160f20150EbEA7a2b5E4879A1A8b', // HyperLend Pool — VERIFIED (Aave-style; premium)
   executor: (process.env.EXECUTOR_ADDRESS as Address) ?? TODO,
   dexes: [
-    // { id: 'hyperswap-v2', kind: 'univ2', factory: <addr>, router: <addr>, feeBps: 30n }, // TODO addrs
-    // { id: 'kittenswap-vol', kind: 'univ2', factory: <addr>, router: <addr>, feeBps: <fee> }, // Velodrome volatile
-    // HyperSwap V3 / KittenSwap stable → kind 'univ3'/other, route via simulate (CL quoter) — not amm.ts
+    {
+      id: 'hyperswap-v2',
+      kind: 'univ2',
+      factory: '0x724412C00059bf7d6ee7d4a1d0D5cd4de3ea1C48', // VERIFIED (3125 pairs)
+      router: '0xb4a9C4e6Ea8E2191d2FA5B380452a634Fb21240A', // VERIFIED (factory() matches)
+      feeBps: 30n, // ⚠️ assumed 0.30% — confirm HyperSwap V2's actual fee
+    },
+    {
+      id: 'hyperswap-v3',
+      kind: 'univ3',
+      factory: '0xB1c0fa0B789320044A6F623cFe5eBda9562602E3', // VERIFIED (getPool returns real pools)
+      router: '0x4E2960a8cd19B467b82d26D83fAcb0fAE26b094D', // VERIFIED (SwapRouter, factory() matches)
+      feeBps: 0n, // per-pool tiers below
+      quoter: TODO, // ❗ QuoterV2 not yet located — get from hyperevmscan HyperSwap contracts
+      v3Fees: [500, 3000, 10000], // VERIFIED: WHYPE/USDT0 pools exist at all three tiers
+    },
+    // KittenSwap (Velodrome-style) — TODO enumerate + verify if pursuing that venue
   ],
   baseTokens: [
-    // TODO: USDC / USDT0 / WHYPE addresses (verify on explorer)
+    '0xb8ce59fc3717ada4c02eadf9682a9e934f625ebb', // USDT0 — VERIFIED (symbol USD₮0, 6 dec)
+    '0x5555555555555555555555555555555555555555', // WHYPE — VERIFIED (18 dec)
   ],
 }
 
