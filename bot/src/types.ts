@@ -2,16 +2,19 @@ import type { Address, Hex } from 'viem'
 
 export type DexKind = 'univ2' | 'univ3' | 'orderbook' // univ2 handled by amm.ts; others via simulate
 
-/** A pool in the live graph. reserve0/1 kept fresh from Sync events (univ2). */
+/** A pool in the live graph. univ2: reserves from Sync. univ3: sqrtPriceX96 from slot0/Swap. */
 export interface Pool {
   address: Address
   dex: string // router/protocol id, must map to an allowlisted executor target
   kind: DexKind
   token0: Address
   token1: Address
-  reserve0: bigint
-  reserve1: bigint
-  feeBps: bigint
+  reserve0: bigint // univ2
+  reserve1: bigint // univ2
+  feeBps: bigint // univ2 fee (bps)
+  sqrtPriceX96?: bigint // univ3 spot (from slot0), for cheap cross-kind gap detection
+  v3Fee?: number // univ3 fee tier (native uint24: 500/3000/10000)
+  quoter?: Address // univ3 QuoterV2 for exact sizing
   updatedBlock: bigint
 }
 
@@ -26,6 +29,27 @@ export interface Candidate {
   loanToken: Address // the numeraire we borrow and repay
   amountIn: bigint
   grossProfit: bigint // from amm math, before gas/slippage/real simulation
+}
+
+/** One hop of a route, carrying what simulate needs to quote it (v2 reserves / v3 quoter). */
+export interface Hop {
+  pool: Address
+  dex: string
+  kind: DexKind
+  tokenIn: Address
+  tokenOut: Address
+  reserveIn?: bigint // univ2
+  reserveOut?: bigint // univ2
+  feeBps?: bigint // univ2
+  quoter?: Address // univ3
+  v3Fee?: number // univ3 fee tier
+}
+
+/** A full route: borrow loanToken, walk hops, end back in loanToken. */
+export interface Route {
+  loanToken: Address
+  amountIn: bigint
+  hops: Hop[]
 }
 
 /** An executor Plan step — mirrors contracts/ArbExecutor.sol Step. */

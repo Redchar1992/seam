@@ -1,47 +1,69 @@
 import type { PublicClient } from 'viem'
 
-import type { Plan, SimResult } from './types'
+import { getAmountOut } from './amm'
+import type { Route, SimResult } from './types'
+import { quoteV3ExactInput } from './v3'
+
+export interface SimulateOpts {
+  /** Flash-loan premium in bps (Aave/HyperLend > 0; Morpho/Balancer 0-fee = 0). */
+  flashPremiumBps: bigint
+  /** Gas units the on-chain run() is expected to cost (calibrate from a real run). */
+  gasEstimate: bigint
+  gasPriceWei: bigint
+  /** Required net profit floor in loanToken after owed + gas (the real go/no-go). */
+  minNetProfit: bigint
+}
 
 /**
- * The real gate before submission. AMM detection (amm.ts) gives a gross estimate off cached
- * reserves; this re-checks against actual chain state and prices in gas.
+ * The real gate before submission. Walks the route computing actual output per hop —
+ * univ2 hops off cached reserves (cheap, no RPC), univ3 hops via QuoterV2 (one eth_call each) —
+ * then subtracts the flash premium and gas. netProfit is denominated in loanToken.
  *
- * INTEGRATION POINT for defi-risk-kit: reuse its `simulate/` (batched eth_call + revert
- * decoding) and fork harness here — that's the ~half-a-bot we already built. For now this is
- * a viem eth_call estimate stub; wire defi-risk-kit's simulateCalls in M1.
+ * This is where the V3/CL path lands: HyperEVM's liquidity is in V3, so a route almost always
+ * has a V3 hop that must be quoted live, not approximated from reserves.
  *
- * Honeypot note: a simulated profit is NOT proof of safety (see the JaredFromSubway class).
- * The on-chain profit gate + approval hygiene in ArbExecutor are the real protection; this
- * function's job is to avoid *submitting* obvious losers and to size gas.
+ * Honeypot note: a positive simulated profit is NOT proof of safety (JaredFromSubway class). The
+ * on-chain profit gate + approval hygiene in ArbExecutor are the real protection; this only
+ * avoids *submitting* obvious losers and sizes gas. Screen tokens off-chain (checklist v4) too.
  */
-export async function simulatePlan(
+export async function simulateRoute(
   client: PublicClient,
-  executor: `0x${string}`,
-  plan: Plan,
-  gasPriceWei: bigint,
+  route: Route,
+  opts: SimulateOpts,
 ): Promise<SimResult> {
   try {
-    // TODO(M1): replace with defi-risk-kit simulateCalls over the flash-loan + steps bundle,
-    // executed against a fork or via eth_call with state overrides, decoding reverts.
-    const gasEstimate = await client.estimateContractGas({
-      address: executor,
-      abi: [
-        {
-          type: 'function',
-          name: 'run',
-          stateMutability: 'nonpayable',
-          inputs: [{ /* Plan tuple */ type: 'bytes', name: 'plan' }],
-          outputs: [],
-        },
-      ],
-      functionName: 'run',
-      args: ['0x'], // placeholder — real encoding wired with the executor ABI in M1
-    }).catch(() => 0n)
+    let amt = route.amountIn
+    for (const hop of route.hops) {
+      if (hop.kind === 'univ2') {
+        if (hop.reserveIn == null || hop.reserveOut == null || hop.feeBps == null) {
+          return fail('univ2 hop missing reserves/fee')
+        }
+        amt = getAmountOut(amt, hop.reserveIn, hop.reserveOut, hop.feeBps)
+      } else if (hop.kind === 'univ3') {
+        if (!hop.quoter || hop.v3Fee == null) return fail('univ3 hop missing quoter/fee')
+        amt = await quoteV3ExactInput(client, {
+          quoter: hop.quoter,
+          tokenIn: hop.tokenIn,
+          tokenOut: hop.tokenOut,
+          amountIn: amt,
+          fee: hop.v3Fee,
+        })
+      } else {
+        return fail(`unsupported hop kind: ${hop.kind}`)
+      }
+      if (amt === 0n) return fail('hop returned zero out')
+    }
 
-    const gasCost = gasEstimate * gasPriceWei
-    const netProfit = plan.minProfit - gasCost // conservative: minProfit is the floor surplus
-    return { ok: netProfit > 0n, netProfit, gasEstimate }
+    const finalOut = amt // back in loanToken
+    const owed = route.amountIn + (route.amountIn * opts.flashPremiumBps) / 10_000n
+    const gasCost = opts.gasEstimate * opts.gasPriceWei
+    const netProfit = finalOut - owed - gasCost
+    return { ok: netProfit > opts.minNetProfit, netProfit, gasEstimate: opts.gasEstimate }
   } catch (e) {
-    return { ok: false, netProfit: 0n, gasEstimate: 0n, revertReason: String(e) }
+    return fail(String(e))
   }
+}
+
+function fail(reason: string): SimResult {
+  return { ok: false, netProfit: 0n, gasEstimate: 0n, revertReason: reason }
 }

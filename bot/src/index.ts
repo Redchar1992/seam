@@ -1,9 +1,11 @@
 import { createPublicClient, http } from 'viem'
+import type { Address } from 'viem'
 
 import { loadChain } from './config'
 import { detectTwoHop } from './detect'
 import { PoolGraph } from './graph'
-import { simulatePlan } from './simulate'
+import { buildTwoHopRoute } from './routes'
+import { simulateRoute } from './simulate'
 
 /**
  * Paper-mode loop (M1): watch → detect → simulate → LOG the Plan it *would* submit.
@@ -11,6 +13,7 @@ import { simulatePlan } from './simulate'
  * before any live key touches this. Live submission is a separate, flag-gated path (M2).
  */
 const PAPER = process.env.LIVE !== '1' // default paper; live is opt-in and separate
+const ZERO = '0x0000000000000000000000000000000000000000' as Address
 
 async function main(): Promise<void> {
   const chain = loadChain(process.env.CHAIN ?? 'hyperevm')
@@ -24,25 +27,33 @@ async function main(): Promise<void> {
 
   const gasPrice = await client.getGasPrice().catch(() => 0n)
 
+  // Aave/HyperLend charges a premium; Morpho/Balancer are 0-fee. TODO: derive from the provider.
+  const flashPremiumBps = chain.aavePool && chain.aavePool !== ZERO ? 5n : 0n
+
   const tick = async (): Promise<void> => {
-    const candidates = detectTwoHop(graph.all(), chain.baseTokens)
+    const pools = graph.all()
+    const byAddr = new Map<Address, (typeof pools)[number]>(pools.map((p) => [p.address, p]))
+    const candidates = detectTwoHop(pools, chain.baseTokens)
+
     for (const c of candidates.slice(0, 5)) {
-      // TODO(M1): build the real Plan (flash loan + router calldata) from the candidate.
-      const plan = {
-        loanToken: c.loanToken,
-        loanAmount: c.amountIn,
-        minProfit: c.grossProfit / 2n, // haircut; real floor set after simulate
-        profitReceiver: chain.executor,
-        steps: [],
-      }
-      const sim = await simulatePlan(client, chain.executor, plan, gasPrice)
+      const route = buildTwoHopRoute(c, byAddr)
+      if (!route) continue
+
+      // Real gate: walk the route (v2 off reserves, v3 via QuoterV2), net of premium + gas.
+      const sim = await simulateRoute(client, route, {
+        flashPremiumBps,
+        gasEstimate: 400_000n, // TODO(M2): calibrate from a real run
+        gasPriceWei: gasPrice,
+        minNetProfit: 0n,
+      })
       const tag = PAPER ? 'PAPER' : 'LIVE'
       console.log(
-        `[${tag}] ${c.pair} gross=${c.grossProfit} net=${sim.netProfit} ok=${sim.ok} in=${c.amountIn}`,
+        `[${tag}] ${c.pair} gross=${c.grossProfit} net=${sim.netProfit} ok=${sim.ok}` +
+          (sim.revertReason ? ` (${sim.revertReason})` : ''),
       )
       if (sim.ok && !PAPER) {
-        // TODO(M2): sign + submit (private relay if available, else public mempool + gas bid).
-        console.log('[LIVE] would submit — submission path not wired yet (M2)')
+        // TODO(M2): build Plan (router calldata) → sign → submit (relay if any, else public + gas bid).
+        console.log('[LIVE] would submit — build+submit path not wired yet (M2)')
       }
     }
   }

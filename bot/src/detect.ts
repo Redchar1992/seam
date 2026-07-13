@@ -2,6 +2,23 @@ import type { Address } from 'viem'
 
 import { optimalTwoPoolArb } from './amm'
 import type { Candidate, PairKey, Pool } from './types'
+import { reservesToPriceX96, sqrtPriceX96ToPriceX96 } from './v3'
+
+/** Spot price token1/token0 as Q96, across pool kinds — cheap cross-kind gap detection. */
+export function spotPriceX96(pool: Pool): bigint {
+  if (pool.kind === 'univ2') return reservesToPriceX96(pool.reserve0, pool.reserve1)
+  return pool.sqrtPriceX96 != null ? sqrtPriceX96ToPriceX96(pool.sqrtPriceX96) : 0n
+}
+
+/** Relative price gap between two pools of the same pair, in bps (0 if either has no price). */
+export function priceGapBps(a: Pool, b: Pool): number {
+  const pa = spotPriceX96(a)
+  const pb = spotPriceX96(b)
+  if (pa === 0n || pb === 0n) return 0
+  const hi = pa > pb ? pa : pb
+  const lo = pa > pb ? pb : pa
+  return Number(((hi - lo) * 10_000n) / lo)
+}
 
 export function pairKey(a: Address, b: Address): PairKey {
   return (a.toLowerCase() < b.toLowerCase()
