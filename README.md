@@ -34,6 +34,13 @@ revert-if-unprofitable. Codename `seam` (arbitrage trades the seams between mark
 - **audit checklist v4** (`~/Documents/audit/knowledge-base/借贷漏洞-checklist.md`) — token
   screening / honeypot defense.
 
+## Dev
+
+- Contracts: `forge test` (10 tests green — safety envelope verified).
+- Bot: `cd bot && COREPACK_ENABLE_STRICT=0 pnpm install && COREPACK_ENABLE_STRICT=0 pnpm test`
+  (the env var is needed because `~/package.json` pins yarn via corepack). Paper loop:
+  `COREPACK_ENABLE_STRICT=0 CHAIN=hyperevm HYPEREVM_RPC_URL=<url> pnpm paper`.
+
 ## Status
 
 Scaffold + design. Executor skeleton written (Morpho 0-fee flash-loan wired; DEX steps + other
