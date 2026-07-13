@@ -20,7 +20,9 @@ export interface ChainConfig {
   chainId: number
   rpcUrl: string // paid/dedicated node — public RPC captures ~8x fewer fills
   wsUrl?: string
-  morpho: Address // 0-fee flash-loan source
+  // Flash-loan providers — mirrors ArbExecutor(morpho, aavePool). Zero-address = unused.
+  morpho: Address // 0-fee provider (Morpho Blue iface); Provider.Morpho
+  aavePool: Address // Aave-v3-style provider (HyperLend); Provider.Aave (owed = amount + premium)
   executor: Address // deployed ArbExecutor
   dexes: DexConfig[]
   baseTokens: Address[] // preferred numeraires to borrow/settle (e.g. USDC, WHYPE)
@@ -46,7 +48,8 @@ export const HYPEREVM: ChainConfig = {
   chainId: 999, // VERIFIED (eth_chainId → 0x3e7)
   rpcUrl: process.env.HYPEREVM_RPC_URL ?? 'https://rpc.hyperliquid.xyz/evm', // public fallback; use a dedicated node live
   wsUrl: process.env.HYPEREVM_WS_URL,
-  morpho: TODO, // NOT Morpho — flash loans come from HyperLend (Aave-style). Fill HyperLend Pool addr.
+  morpho: TODO, // unused on HyperEVM (no confirmed 0-fee source)
+  aavePool: TODO, // HyperLend Pool (Aave-v3-style) — fill from hyperlend docs; owed = amount + premium
   executor: (process.env.EXECUTOR_ADDRESS as Address) ?? TODO,
   dexes: [
     // { id: 'hyperswap-v2', kind: 'univ2', factory: <addr>, router: <addr>, feeBps: 30n }, // TODO addrs
@@ -77,7 +80,8 @@ export const MONAD: ChainConfig = {
   chainId: 143, // VERIFIED (eth_chainId → 0x8f)
   rpcUrl: process.env.MONAD_RPC_URL ?? 'https://rpc.monad.xyz', // public fallback; dedicated node live
   wsUrl: process.env.MONAD_WS_URL,
-  morpho: TODO, // flash source TBD — prefer Balancer (0-fee) / Uni-V3 flash; verify deployment
+  morpho: TODO, // prefer a 0-fee source here (Balancer/Morpho if deployed)
+  aavePool: TODO, // Aave-fork fallback if no 0-fee source
   executor: (process.env.MONAD_EXECUTOR_ADDRESS as Address) ?? TODO,
   dexes: [
     // { id: 'pancake-v2', kind: 'univ2', factory: <addr>, router: <addr>, feeBps: 25n }, // TODO

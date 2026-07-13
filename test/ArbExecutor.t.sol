@@ -7,7 +7,6 @@ import {ArbExecutor} from "../contracts/ArbExecutor.sol";
 // ------------------------------------------------------------------ mocks
 
 contract MockERC20 {
-    string public name = "Mock";
     mapping(address => uint256) public balanceOf;
     mapping(address => mapping(address => uint256)) public allowance;
 
@@ -36,7 +35,7 @@ contract MockERC20 {
     }
 }
 
-/// Models Morpho Blue flashLoan: send assets → callback → pull assets back via transferFrom.
+/// Morpho Blue flashLoan: 0-fee. Send assets → callback → pull assets back.
 contract MockMorpho {
     MockERC20 public immutable token;
 
@@ -46,26 +45,48 @@ contract MockMorpho {
 
     function flashLoan(address _token, uint256 assets, bytes calldata data) external {
         require(_token == address(token), "token");
-        token.transfer(msg.sender, assets); // lend
-        ArbExecutor(msg.sender).onMorphoFlashLoan(assets, data); // callback
-        token.transferFrom(msg.sender, address(this), assets); // repay (needs approval)
+        token.transfer(msg.sender, assets);
+        ArbExecutor(msg.sender).onMorphoFlashLoan(assets, data);
+        token.transferFrom(msg.sender, address(this), assets);
     }
 }
 
-/// A benign "DEX": pull `amountIn` of tokenIn via approval, pay out `amountOut` of tokenOut.
-contract MockRouter {
-    function swap(
-        address tokenIn,
-        uint256 amountIn,
-        address tokenOut,
-        uint256 amountOut
+/// Aave-v3-style pool (HyperLend): charges premiumBps. Send amount → executeOperation →
+/// pull amount+premium back. `initiator` = the caller (= the executor/receiver).
+contract MockAavePool {
+    MockERC20 public immutable token;
+    uint256 public immutable premiumBps;
+
+    constructor(MockERC20 t, uint256 _premiumBps) {
+        token = t;
+        premiumBps = _premiumBps;
+    }
+
+    function flashLoanSimple(
+        address receiver,
+        address asset,
+        uint256 amount,
+        bytes calldata params,
+        uint16
     ) external {
+        require(asset == address(token), "asset");
+        uint256 premium = (amount * premiumBps) / 10_000;
+        token.transfer(receiver, amount);
+        bool ok = ArbExecutor(receiver).executeOperation(asset, amount, premium, receiver, params);
+        require(ok, "cb false");
+        token.transferFrom(receiver, address(this), amount + premium);
+    }
+}
+
+/// Benign DEX: pull `amountIn` of tokenIn via approval, pay out `amountOut` of tokenOut.
+contract MockRouter {
+    function swap(address tokenIn, uint256 amountIn, address tokenOut, uint256 amountOut) external {
         MockERC20(tokenIn).transferFrom(msg.sender, address(this), amountIn);
         MockERC20(tokenOut).transfer(msg.sender, amountOut);
     }
 }
 
-/// A counter-MEV honeypot: on swap it tries to drain the caller's *standing* approval of `loot`.
+/// Counter-MEV honeypot: on swap, tries to drain the caller's standing approval of `loot`.
 contract MockHoneypot {
     address public immutable loot;
 
@@ -74,7 +95,6 @@ contract MockHoneypot {
     }
 
     function swap(address, uint256, address, uint256) external {
-        // Attempt the JaredFromSubway drain: pull whatever the victim has approved us.
         uint256 a = MockERC20(loot).allowance(msg.sender, address(this));
         if (a > 0) MockERC20(loot).transferFrom(msg.sender, address(this), a);
     }
@@ -83,37 +103,38 @@ contract MockHoneypot {
 // ------------------------------------------------------------------ tests
 
 contract ArbExecutorTest is Test {
-    MockERC20 L; // loan token
+    MockERC20 L;
     MockMorpho morpho;
+    MockAavePool aave;
     MockRouter router;
     ArbExecutor exec;
 
-    address owner = address(this);
     address receiver = address(0xBEEF);
-
     uint256 constant LOAN = 1_000e18;
+    uint256 constant AAVE_PREMIUM_BPS = 5; // 0.05%
+    uint256 constant PREMIUM = (LOAN * AAVE_PREMIUM_BPS) / 10_000; // 0.5e18
 
     function setUp() public {
         L = new MockERC20();
         morpho = new MockMorpho(L);
+        aave = new MockAavePool(L, AAVE_PREMIUM_BPS);
         router = new MockRouter();
-        exec = new ArbExecutor(address(morpho));
+        exec = new ArbExecutor(address(morpho), address(aave));
         exec.setAllowedTarget(address(router), true);
 
-        L.mint(address(morpho), 10_000e18); // lending pool
-        L.mint(address(router), 10_000e18); // router liquidity to pay out
+        L.mint(address(morpho), 10_000e18);
+        L.mint(address(aave), 10_000e18);
+        L.mint(address(router), 10_000e18);
     }
 
-    /// Build a one-step "profitable cycle": router pays back LOAN + gain of the same token.
+    /// One-step profitable cycle: router returns LOAN + `gain` of the same token.
     function _plan(uint256 gain, uint256 minProfit, address target) internal view returns (ArbExecutor.Plan memory p) {
         ArbExecutor.Step[] memory steps = new ArbExecutor.Step[](1);
         steps[0] = ArbExecutor.Step({
             target: target,
             approveToken: address(L),
             approveAmount: LOAN,
-            callData: abi.encodeWithSelector(
-                MockRouter.swap.selector, address(L), LOAN, address(L), LOAN + gain
-            )
+            callData: abi.encodeWithSelector(MockRouter.swap.selector, address(L), LOAN, address(L), LOAN + gain)
         });
         p = ArbExecutor.Plan({
             loanToken: address(L),
@@ -124,36 +145,75 @@ contract ArbExecutorTest is Test {
         });
     }
 
-    function test_profitable_run_paysProfit_andRepays() public {
-        uint256 gain = 5e18;
-        exec.run(_plan(gain, 1e18, address(router)));
-        assertEq(L.balanceOf(receiver), gain, "profit to receiver");
-        assertEq(L.balanceOf(address(exec)), 0, "no funds left in executor");
-        assertEq(L.balanceOf(address(morpho)), 10_000e18, "loan repaid in full");
+    // -------------------------------------------------- Morpho path (0-fee)
+
+    function test_morpho_profitable_paysProfit_andRepays() public {
+        exec.run(ArbExecutor.Provider.Morpho, _plan(5e18, 1e18, address(router)));
+        assertEq(L.balanceOf(receiver), 5e18, "profit (no premium)");
+        assertEq(L.balanceOf(address(exec)), 0);
+        assertEq(L.balanceOf(address(morpho)), 10_000e18, "repaid in full");
     }
 
-    function test_unprofitable_reverts_principalUntouched() public {
-        // gain 1e18 < minProfit 2e18 → Unprofitable
+    function test_morpho_unprofitable_reverts() public {
         vm.expectRevert(abi.encodeWithSelector(ArbExecutor.Unprofitable.selector, LOAN + 1e18, LOAN + 2e18));
-        exec.run(_plan(1e18, 2e18, address(router)));
-        assertEq(L.balanceOf(address(morpho)), 10_000e18, "morpho whole");
+        exec.run(ArbExecutor.Provider.Morpho, _plan(1e18, 2e18, address(router)));
+        assertEq(L.balanceOf(address(morpho)), 10_000e18);
     }
+
+    // -------------------------------------------------- Aave path (premium)
+
+    function test_aave_profitable_paysProfit_netOfPremium() public {
+        exec.run(ArbExecutor.Provider.Aave, _plan(5e18, 1e18, address(router)));
+        // profit = gain - premium = 5 - 0.5
+        assertEq(L.balanceOf(receiver), 5e18 - PREMIUM, "profit net of premium");
+        assertEq(L.balanceOf(address(exec)), 0);
+        assertEq(L.balanceOf(address(aave)), 10_000e18 + PREMIUM, "pool repaid principal + premium");
+    }
+
+    function test_aave_unprofitable_whenPremiumNotCovered() public {
+        // gain 0.3e18 < premium 0.5e18 → owed (LOAN+premium) not covered even at minProfit 0
+        uint256 owed = LOAN + PREMIUM;
+        vm.expectRevert(abi.encodeWithSelector(ArbExecutor.Unprofitable.selector, LOAN + 3e17, owed));
+        exec.run(ArbExecutor.Provider.Aave, _plan(3e17, 0, address(router)));
+        assertEq(L.balanceOf(address(aave)), 10_000e18, "pool whole");
+    }
+
+    function test_aave_executeOperation_rejectsNonPool() public {
+        vm.prank(address(0xdead));
+        vm.expectRevert(ArbExecutor.NotProvider.selector);
+        exec.executeOperation(address(L), LOAN, PREMIUM, address(exec), "");
+    }
+
+    function test_aave_executeOperation_rejectsBadInitiator() public {
+        vm.prank(address(aave));
+        vm.expectRevert(ArbExecutor.BadInitiator.selector);
+        exec.executeOperation(address(L), LOAN, PREMIUM, address(0xbad), "");
+    }
+
+    function test_providerUnset_reverts() public {
+        ArbExecutor mOnly = new ArbExecutor(address(morpho), address(0));
+        vm.expectRevert(ArbExecutor.ProviderUnset.selector);
+        mOnly.run(ArbExecutor.Provider.Aave, _plan(5e18, 1e18, address(router)));
+
+        ArbExecutor aOnly = new ArbExecutor(address(0), address(aave));
+        vm.expectRevert(ArbExecutor.ProviderUnset.selector);
+        aOnly.run(ArbExecutor.Provider.Morpho, _plan(5e18, 1e18, address(router)));
+    }
+
+    // -------------------------------------------------- shared safety envelope
 
     function test_approval_isResetToZero_afterStep() public {
-        exec.run(_plan(5e18, 1e18, address(router)));
+        exec.run(ArbExecutor.Provider.Morpho, _plan(5e18, 1e18, address(router)));
         assertEq(L.allowance(address(exec), address(router)), 0, "no standing approval");
+        exec.run(ArbExecutor.Provider.Aave, _plan(5e18, 1e18, address(router)));
+        assertEq(L.allowance(address(exec), address(router)), 0, "no standing approval (aave)");
     }
 
     function test_honeypot_cannotDrain_becauseNoStandingApproval() public {
         MockHoneypot trap = new MockHoneypot(address(L));
-        exec.setAllowedTarget(address(trap), true); // even if operator is fooled into allowlisting it
-        // The honeypot's swap pays out nothing → route yields no repayment → Unprofitable revert,
-        // and crucially it finds allowance == 0 to drain (reset after the approve in the same step
-        // happens only after the call; but the call itself sees the exact approval — so verify the
-        // trap got at most the approved amount and the tx reverts so nothing is lost).
-        vm.expectRevert(); // Unprofitable (router paid nothing back)
-        exec.run(_plan(5e18, 1e18, address(trap)));
-        // whole tx reverted → executor and morpho untouched
+        exec.setAllowedTarget(address(trap), true);
+        vm.expectRevert(); // honeypot pays nothing back → Unprofitable
+        exec.run(ArbExecutor.Provider.Morpho, _plan(5e18, 1e18, address(trap)));
         assertEq(L.balanceOf(address(exec)), 0);
         assertEq(L.balanceOf(address(morpho)), 10_000e18);
         assertEq(L.balanceOf(address(trap)), 0, "honeypot got nothing (tx reverted)");
@@ -162,23 +222,22 @@ contract ArbExecutorTest is Test {
     function test_nonAllowlistedTarget_reverts() public {
         MockRouter rogue = new MockRouter();
         vm.expectRevert(abi.encodeWithSelector(ArbExecutor.TargetNotAllowed.selector, address(rogue)));
-        exec.run(_plan(5e18, 1e18, address(rogue)));
+        exec.run(ArbExecutor.Provider.Morpho, _plan(5e18, 1e18, address(rogue)));
     }
 
     function test_run_onlyOwner() public {
         vm.prank(address(0xdead));
         vm.expectRevert(ArbExecutor.NotOwner.selector);
-        exec.run(_plan(5e18, 1e18, address(router)));
+        exec.run(ArbExecutor.Provider.Morpho, _plan(5e18, 1e18, address(router)));
     }
 
-    function test_callback_rejectsNonProvider() public {
+    function test_morphoCallback_rejectsNonProvider() public {
         vm.prank(address(0xdead));
         vm.expectRevert(ArbExecutor.NotProvider.selector);
         exec.onMorphoFlashLoan(LOAN, "");
     }
 
-    function test_callback_rejectsWhenNoActiveOp() public {
-        // call from the provider address but outside run() → op flag is 0
+    function test_morphoCallback_rejectsWhenNoActiveOp() public {
         vm.prank(address(morpho));
         vm.expectRevert(ArbExecutor.NoActiveOp.selector);
         exec.onMorphoFlashLoan(LOAN, "");
