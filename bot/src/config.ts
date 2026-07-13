@@ -28,18 +28,33 @@ export interface ChainConfig {
 
 const TODO = '0x0000000000000000000000000000000000000000' as Address
 
+/**
+ * HyperEVM. VERIFIED on-chain 2026-07-13: chainId 999 (0x3e7), public RPC live.
+ * Addresses below marked TODO must be pulled from each protocol's docs / the explorer and
+ * confirmed to have code before going live — NEVER trust an un-verified hex here (fund loss).
+ *
+ * Flash-loan source = **HyperLend** (Aave-v3-style), NOT Morpho. ⚠️ This means the on-chain
+ * executor's callback must be Aave's `executeOperation` (owed = assets + premium), not Morpho's
+ * `onMorphoFlashLoan` (owed = assets). See docs/00 §flash-loan and contracts TODO.
+ *
+ * DEX reality: HyperSwap (Uniswap V2 + V3 fork) and KittenSwap (Velodrome-style: volatile
+ * x*y=k + stable). amm.ts/detect.ts cover **univ2 + KittenSwap-volatile** only; the bulk of
+ * liquidity is HyperSwap **V3** (concentrated) → those pools need a CL quoter via `simulate`.
+ */
 export const HYPEREVM: ChainConfig = {
   name: 'hyperevm',
-  chainId: 999, // TODO confirm
-  rpcUrl: process.env.HYPEREVM_RPC_URL ?? '',
+  chainId: 999, // VERIFIED (eth_chainId → 0x3e7)
+  rpcUrl: process.env.HYPEREVM_RPC_URL ?? 'https://rpc.hyperliquid.xyz/evm', // public fallback; use a dedicated node live
   wsUrl: process.env.HYPEREVM_WS_URL,
-  morpho: TODO, // TODO: Morpho deployment on HyperEVM
+  morpho: TODO, // NOT Morpho — flash loans come from HyperLend (Aave-style). Fill HyperLend Pool addr.
   executor: (process.env.EXECUTOR_ADDRESS as Address) ?? TODO,
   dexes: [
-    // TODO: enumerate HyperEVM AMM DEXs + routers + fee tiers (docs/00 checklist)
+    // { id: 'hyperswap-v2', kind: 'univ2', factory: <addr>, router: <addr>, feeBps: 30n }, // TODO addrs
+    // { id: 'kittenswap-vol', kind: 'univ2', factory: <addr>, router: <addr>, feeBps: <fee> }, // Velodrome volatile
+    // HyperSwap V3 / KittenSwap stable → kind 'univ3'/other, route via simulate (CL quoter) — not amm.ts
   ],
   baseTokens: [
-    // TODO: USDC / USDT0 / WHYPE addresses on HyperEVM
+    // TODO: USDC / USDT0 / WHYPE addresses (verify on explorer)
   ],
 }
 

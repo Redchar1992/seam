@@ -48,3 +48,41 @@ non-atomic, Monad's raw DEX density may actually be the better first money-maker
 - [ ] HyperEVM only: is the HyperCore↔HyperEVM precompile path atomic (revert-safe) or async?
 - [ ] Reorg depth / finality — how long until a landed arb is safe?
 - [ ] RPC quality: public vs a paid node. (Same logic on a dedicated RPC captures ~8× more.)
+
+---
+
+## HyperEVM validation — findings (2026-07-13)
+
+Verified on-chain + from docs. **Two findings change the plan** (marked 🔴).
+
+| Item | Finding | Impact |
+| --- | --- | --- |
+| Chain | chainId **999** (verified eth_chainId=0x3e7), public RPC `rpc.hyperliquid.xyz/evm` live | ✅ config grounded |
+| Finality | **instant, NO reorgs** — finalized blocks can't revert | ✅ **removes reorg risk** from the threat model |
+| Flash loan | **HyperLend** (Aave-v3-style), supports flash loans. Morpho NOT confirmed here | 🔴 executor must use Aave `executeOperation` (owed = assets + **premium**), not Morpho's callback |
+| DEXs | HyperSwap (Uni V2+V3 fork, ~$57M), KittenSwap (Velodrome: volatile x*y=k + stable, ~$32M) | ✅ constant-product surface exists |
+| Liquidity | **concentrated in HyperSwap V3** (CL), not V2 | 🔴 amm.ts covers only the minority; real volume needs a **V3/CL quoter via simulate** |
+| **HyperCore arb** | reads via precompiles are atomic; **writes via CoreWriter (0x3333) are async, delayed a few s, no revert propagation** | 🔴 **the orderbook↔DEX edge is NOT revert-safe — DROP it from the atomic strategy** |
+| Mempool | public, **gasPrice-ordered PGA**; dual-block (1s/3M + 1min/30M); no standard private relay | ⚠️ **gas-bleed on losing races is real + frontrunning possible** (no relay to hide in) |
+| Competition | active MEV bot(s) already (e.g. 0xe2c…8888) but early | ⚠️ contested but not saturated |
+
+### Updated recommendation
+
+The **HyperCore differentiated edge I hoped for is off the table** (CoreWriter is deliberately
+async to kill latency games). So HyperEVM is not "special" — it's **classic DEX-DEX atomic arb on
+a fast, public-mempool, gas-PGA chain**. It's still a reasonable *first* target because:
+
+- **instant finality** (no reorg risk — a genuine plus over most chains),
+- you already know it, and it's now **concrete/verified** (chainId, RPC, HyperLend flash loans),
+- HyperLend flash loans are live.
+
+But be clear-eyed: **(a)** swap the executor to HyperLend's Aave-style callback (`owed = assets +
+premium` — the profit gate must clear the premium too); **(b)** to reach real liquidity you must
+quote **HyperSwap V3** (CL), so the `simulate` path is not optional, not a nice-to-have; **(c)**
+public mempool + gas PGA means you compete on gasPrice and **pay gas on losing/ frontrun races** —
+size `minProfit` well above worst-case gas, and expect frontrunning.
+
+**Monad stays a live alternative, not a fallback.** With HyperEVM's special edge gone, the choice
+is now mostly "instant finality + prior knowledge (HyperEVM)" vs "higher DEX density + sub-cent gas
+(Monad)". Run the same validation on Monad before fully committing; the engine is chain-agnostic so
+this is cheap.
