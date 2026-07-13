@@ -2,18 +2,21 @@ import { createPublicClient, http } from 'viem'
 import type { Address } from 'viem'
 
 import { loadChain } from './config'
-import { detectTwoHop } from './detect'
+import { detectCrossKind, detectTwoHop } from './detect'
 import { PoolGraph } from './graph'
+import { pairsOf, seedPools } from './load'
 import { buildTwoHopRoute } from './routes'
 import { simulateRoute } from './simulate'
 
 /**
- * Paper-mode loop (M1): watch → detect → simulate → LOG the Plan it *would* submit.
- * No live transactions. Run for days; measure detection rate and sim-vs-reality error
+ * Paper-mode loop (M1): seed pools from live factories → refresh state → detect → LOG what it
+ * *would* submit. No live transactions. Run for a while; validate detection + sim-vs-reality
  * before any live key touches this. Live submission is a separate, flag-gated path (M2).
  */
-const PAPER = process.env.LIVE !== '1' // default paper; live is opt-in and separate
+const PAPER = process.env.LIVE !== '1'
 const ZERO = '0x0000000000000000000000000000000000000000' as Address
+const MAX_TICKS = process.env.MAX_TICKS ? Number(process.env.MAX_TICKS) : Infinity
+const MIN_GAP_BPS = process.env.MIN_GAP_BPS ? Number(process.env.MIN_GAP_BPS) : 1
 
 async function main(): Promise<void> {
   const chain = loadChain(process.env.CHAIN ?? 'hyperevm')
@@ -22,51 +25,55 @@ async function main(): Promise<void> {
   const client = createPublicClient({ transport: http(chain.rpcUrl) })
   const graph = new PoolGraph()
 
-  // TODO(M1): graph.loadFromFactory(...) for each chain.dexes; seed reserves.
-  const unwatch = graph.watchReserves(client)
+  // loadFromFactory: seed the graph from live V2/V3 factories for the base-token pairs.
+  const pairs = pairsOf(chain.baseTokens)
+  const n = await seedPools(client, chain, pairs, graph)
+  console.log(`seam ${PAPER ? 'PAPER' : 'LIVE'} on ${chain.name}: seeded ${n} pools across ${pairs.length} pair(s)`)
+  for (const p of graph.all()) {
+    console.log(`  ${p.dex.padEnd(14)} ${p.kind} ${p.address}${p.v3Fee ? ` fee=${p.v3Fee}` : ''}`)
+  }
+  if (graph.all().length === 0) throw new Error('no pools seeded — check config addresses')
 
-  const gasPrice = await client.getGasPrice().catch(() => 0n)
-
-  // Aave/HyperLend charges a premium; Morpho/Balancer are 0-fee. TODO: derive from the provider.
   const flashPremiumBps = chain.aavePool && chain.aavePool !== ZERO ? 5n : 0n
 
   const tick = async (): Promise<void> => {
+    await graph.refresh(client)
     const pools = graph.all()
     const byAddr = new Map<Address, (typeof pools)[number]>(pools.map((p) => [p.address, p]))
-    const candidates = detectTwoHop(pools, chain.baseTokens)
 
-    for (const c of candidates.slice(0, 5)) {
+    // exact V2↔V2 sizing
+    for (const c of detectTwoHop(pools, chain.baseTokens).slice(0, 5)) {
       const route = buildTwoHopRoute(c, byAddr)
       if (!route) continue
-
-      // Real gate: walk the route (v2 off reserves, v3 via QuoterV2), net of premium + gas.
       const sim = await simulateRoute(client, route, {
         flashPremiumBps,
-        gasEstimate: 400_000n, // TODO(M2): calibrate from a real run
-        gasPriceWei: gasPrice,
+        gasEstimate: 400_000n,
+        gasPriceWei: await client.getGasPrice().catch(() => 0n),
         minNetProfit: 0n,
       })
-      const tag = PAPER ? 'PAPER' : 'LIVE'
-      console.log(
-        `[${tag}] ${c.pair} gross=${c.grossProfit} net=${sim.netProfit} ok=${sim.ok}` +
-          (sim.revertReason ? ` (${sim.revertReason})` : ''),
-      )
-      if (sim.ok && !PAPER) {
-        // TODO(M2): build Plan (router calldata) → sign → submit (relay if any, else public + gas bid).
-        console.log('[LIVE] would submit — build+submit path not wired yet (M2)')
-      }
+      console.log(`[${tag()}] v2x2 ${c.pair} gross=${c.grossProfit} net=${sim.netProfit} ok=${sim.ok}${reason(sim.revertReason)}`)
+      if (sim.ok && !PAPER) console.log('[LIVE] would submit — build+submit path is M2')
+    }
+
+    // cross-kind price-gap flags (V2↔V3); sizing/sim of V3 legs needs the QuoterV2 (config TODO)
+    const gaps = detectCrossKind(pools, chain.baseTokens, MIN_GAP_BPS)
+    for (const g of gaps.slice(0, 8)) {
+      console.log(`[${tag()}] gap  ${g.pair} ${g.gapBps}bps low=${short(g.poolLow)} high=${short(g.poolHigh)} (needs quoter to size)`)
+    }
+    if (detectTwoHop(pools, chain.baseTokens).length === 0 && gaps.length === 0) {
+      console.log(`[${tag()}] no candidates this tick`)
     }
   }
 
-  console.log(`seam ${PAPER ? 'PAPER' : 'LIVE'} on ${chain.name}; pools=${graph.all().length}`)
-  // Poll cadence is a placeholder; event-driven trigger off Sync is the M1 target.
-  for (;;) {
+  for (let i = 0; i < MAX_TICKS; i++) {
     await tick()
-    await new Promise((r) => setTimeout(r, 3_000))
+    if (i + 1 < MAX_TICKS) await new Promise((r) => setTimeout(r, 3_000))
   }
-
-  void unwatch
 }
+
+const tag = (): string => (PAPER ? 'PAPER' : 'LIVE')
+const short = (a: Address): string => `${a.slice(0, 8)}…`
+const reason = (r?: string): string => (r ? ` (${r})` : '')
 
 main().catch((e) => {
   console.error(e)

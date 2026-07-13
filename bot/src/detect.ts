@@ -1,7 +1,7 @@
 import type { Address } from 'viem'
 
 import { optimalTwoPoolArb } from './amm'
-import type { Candidate, PairKey, Pool } from './types'
+import type { Candidate, GapCandidate, PairKey, Pool } from './types'
 import { reservesToPriceX96, sqrtPriceX96ToPriceX96 } from './v3'
 
 /** Spot price token1/token0 as Q96, across pool kinds — cheap cross-kind gap detection. */
@@ -76,6 +76,42 @@ export function detectTwoHop(pools: Pool[], baseTokens: Address[]): Candidate[] 
   }
   // richest first
   return out.sort((a, b) => (b.grossProfit > a.grossProfit ? 1 : -1))
+}
+
+/**
+ * Cross-kind detection (V2↔V3, any mix): for each pair with ≥2 pools, compare spot prices and
+ * flag gaps ≥ minGapBps where a base token is present. This is a *flag*, not a sized trade —
+ * V3 legs need the QuoterV2 to size, and every gap must still clear both pools' fees + gas
+ * (checked in simulate). Complements detectTwoHop's exact V2↔V2 sizing.
+ */
+export function detectCrossKind(pools: Pool[], baseTokens: Address[], minGapBps: number): GapCandidate[] {
+  const base = new Set(baseTokens.map((t) => t.toLowerCase()))
+  const byPair = new Map<PairKey, Pool[]>()
+  for (const p of pools) {
+    const k = pairKey(p.token0, p.token1)
+    ;(byPair.get(k) ?? byPair.set(k, []).get(k)!).push(p)
+  }
+
+  const out: GapCandidate[] = []
+  for (const [pair, ps] of byPair) {
+    if (ps.length < 2) continue
+    const [t0, t1] = pair.split(':') as [Address, Address]
+    const loanToken = base.has(t0) ? t0 : base.has(t1) ? t1 : undefined
+    if (!loanToken) continue
+
+    // price = token1/token0 (Q96), same orientation for all pools of this sorted pair
+    const priced = ps.map((p) => ({ p, price: spotPriceX96(p) })).filter((x) => x.price > 0n)
+    if (priced.length < 2) continue
+    priced.sort((a, b) => (a.price > b.price ? 1 : -1))
+    const lo = priced[0]!
+    const hi = priced[priced.length - 1]!
+    const gapBps = Number(((hi.price - lo.price) * 10_000n) / lo.price)
+    if (gapBps < minGapBps) continue
+
+    // buy `other` where token1/token0 makes it cheapest, sell where dearest (orientation refined in build)
+    out.push({ pair, loanToken, poolLow: lo.p.address, poolHigh: hi.p.address, gapBps })
+  }
+  return out.sort((a, b) => b.gapBps - a.gapBps)
 }
 
 /** Orient a pool as a directed leg: put `tokenIn` in, get the other token out. */

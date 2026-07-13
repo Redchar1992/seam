@@ -1,9 +1,13 @@
 import type { Address, PublicClient } from 'viem'
-import { parseAbiItem } from 'viem'
+import { parseAbi, parseAbiItem } from 'viem'
 
 import type { Pool } from './types'
 
 const SYNC = parseAbiItem('event Sync(uint112 reserve0, uint112 reserve1)')
+const v2pAbi = parseAbi(['function getReserves() view returns (uint112,uint112,uint32)'])
+const v3pAbi = parseAbi([
+  'function slot0() view returns (uint160,int24,uint16,uint16,uint16,uint8,bool)',
+])
 
 /**
  * Live pool graph: holds univ2-style pools and keeps reserves fresh from Sync events.
@@ -44,6 +48,26 @@ export class PoolGraph {
     })
   }
 
-  // TODO(M1): loadFromFactory(factory, fromBlock) — enumerate PoolCreated, seed pools+reserves.
-  // TODO(M1): watch factory for new pools (long-tail: new pools = where edges AND honeypots live).
+  /** Poll-refresh live state for all pools (v2 reserves, v3 sqrtPriceX96). Simpler than event
+   *  subscription for the MVP; swap to watchReserves + v3 Swap events for lower latency later. */
+  async refresh(client: PublicClient): Promise<void> {
+    await Promise.all(
+      this.all().map(async (p) => {
+        try {
+          if (p.kind === 'univ2') {
+            const r = await client.readContract({ address: p.address, abi: v2pAbi, functionName: 'getReserves' })
+            p.reserve0 = r[0]
+            p.reserve1 = r[1]
+          } else if (p.kind === 'univ3') {
+            const s = await client.readContract({ address: p.address, abi: v3pAbi, functionName: 'slot0' })
+            p.sqrtPriceX96 = s[0]
+          }
+        } catch {
+          // leave stale on a transient read failure
+        }
+      }),
+    )
+  }
+
+  // TODO: watch factory for new pools (long-tail: new pools = where edges AND honeypots live).
 }

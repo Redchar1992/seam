@@ -21,6 +21,15 @@ export interface Pool {
 /** A pair key, tokens sorted so both DEXs' pools collide on the same key. */
 export type PairKey = `${Address}:${Address}`
 
+/** A cross-kind price-gap flag (works V2↔V3). Sizing/sim happens after (V3 needs the quoter). */
+export interface GapCandidate {
+  pair: PairKey
+  loanToken: Address
+  poolLow: Address // `other` cheapest here → buy
+  poolHigh: Address // `other` dearest here → sell
+  gapBps: number
+}
+
 /** A detected opportunity, before simulation confirms it. */
 export interface Candidate {
   pair: PairKey
