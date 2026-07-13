@@ -1,0 +1,19 @@
+# SECRETS — never commit. Arb bots hold hot keys; a leaked key = drained wallet.
+.env
+.env.*
+*.key
+keystore/
+secrets/
+
+# Foundry
+out/
+cache/
+broadcast/
+
+# Node
+node_modules/
+dist/
+*.log
+
+# OS
+.DS_Store
