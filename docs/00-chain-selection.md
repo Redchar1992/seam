@@ -86,3 +86,42 @@ size `minProfit` well above worst-case gas, and expect frontrunning.
 is now mostly "instant finality + prior knowledge (HyperEVM)" vs "higher DEX density + sub-cent gas
 (Monad)". Run the same validation on Monad before fully committing; the engine is chain-agnostic so
 this is cheap.
+
+---
+
+## Monad validation — findings (2026-07-13)
+
+| Item | Finding | Notes |
+| --- | --- | --- |
+| Chain | chainId **143** (verified eth_chainId=0x8f), RPC `rpc.monad.xyz` live; mainnet Nov 2025 | ✅ config grounded |
+| Finality | **single-slot final, no reorgs** (deferred execution: order then execute) | ✅ no reorg risk (same as HyperEVM) |
+| DEXs | **richer**: canonical **Uniswap V3**, PancakeSwap (V2+V3), Balancer, Kuru (CLOB+CL), Pinot, Monorail agg; 293+ dApps | ✅ more pools = more paths; PancakeSwap V2 = univ2 surface |
+| Liquidity | concentrated in V3/CL (as everywhere) | 🔴 CL quoting via simulate still mandatory |
+| Flash loan | **Balancer (0-fee)** if deployed, else Uni-V3 `flash()` / Aave fork — verify | ✅ potentially **0-fee** (beats HyperLend's Aave premium) |
+| MEV infra | **aPriori** building signed/screened orderflow (Uni-v4-hook-like), off the open mempool | ⚠️ pros organizing faster than on HyperEVM |
+| Inclusion | **parallel exec (OCC) + deferred exec + 1s blocks** → NOT a simple gasPrice PGA; builders can't fully simulate, tips reputation-gated, pool contention re-executes | 🔴 **harder for a solo to game inclusion** than HyperEVM's serial PGA |
+| Prior knowledge | none | — |
+
+## FINAL DECISION — HyperEVM first, Monad second
+
+Both chains: no reorgs, liquidity in V3 (CL quoting mandatory either way). The deciding axis is
+**inclusion model + competition maturity + familiarity**, not DEX count.
+
+**Build and validate on HyperEVM first**, because:
+
+1. **Simpler, well-understood inclusion** — a serial **gasPrice PGA** is the classic searcher game
+   you can actually learn and reason about. Monad's parallel/deferred execution with
+   reputation-gated, un-simulatable inclusion is a research problem stacked on top of the arb
+   problem — the wrong place to learn the machine.
+2. **Less-organized competition** — no aPriori-equivalent orderflow-capture layer on HyperEVM yet;
+   Monad's pros are already organizing.
+3. **Familiarity** — you profiled HyperEVM for the audit.
+4. **Cheap to be wrong** — the engine is chain-agnostic (both configs ready, chainIds verified).
+   If the HyperEVM paper phase shows the DEX surface is too thin to find edges, flip `CHAIN=monad`.
+
+**Accept in exchange:** thinner DEXs + HyperLend Aave-**premium** flash loans on HyperEVM. Those
+are exactly why **Monad is the strong second** — richer density + likely **0-fee Balancer** flash —
+to port to once the machine works and you can stomach the harder inclusion environment.
+
+**Trip-wire to switch early:** if M1 (paper) on HyperEVM logs too few / too-thin opportunities over
+several days, that's the signal the surface is inadequate → move to Monad rather than force it.

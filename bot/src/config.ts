@@ -58,7 +58,37 @@ export const HYPEREVM: ChainConfig = {
   ],
 }
 
-export const CHAINS: Record<string, ChainConfig> = { hyperevm: HYPEREVM }
+/**
+ * Monad. VERIFIED on-chain 2026-07-13: chainId 143 (0x8f), public RPC live. Mainnet Nov 2025.
+ * Single-slot finality, no reorgs. Richer DEX density than HyperEVM: **canonical Uniswap V3**
+ * (addresses from developers.uniswap.org), PancakeSwap (V2+V3), Balancer, Kuru (CLOB+CL), Pinot,
+ * Monorail aggregator. amm.ts covers PancakeSwap-V2/other univ2; V3/CLOB via simulate.
+ *
+ * Flash loan: verify — **Balancer (0-fee)** if deployed is ideal, else Uniswap-V3 `flash()` /
+ * an Aave fork. (0-fee beats HyperEVM's HyperLend Aave premium for thin-margin arb.)
+ *
+ * ⚠️ Harder operationally: parallel execution (OCC) + deferred execution + 1s blocks mean
+ * inclusion is NOT a simple gasPrice PGA — builders can't fully simulate, tips are reputation-
+ * gated, and pool contention causes re-execution. aPriori is organizing signed/screened
+ * orderflow (pros arriving). Target-2 for that reason; see docs/00.
+ */
+export const MONAD: ChainConfig = {
+  name: 'monad',
+  chainId: 143, // VERIFIED (eth_chainId → 0x8f)
+  rpcUrl: process.env.MONAD_RPC_URL ?? 'https://rpc.monad.xyz', // public fallback; dedicated node live
+  wsUrl: process.env.MONAD_WS_URL,
+  morpho: TODO, // flash source TBD — prefer Balancer (0-fee) / Uni-V3 flash; verify deployment
+  executor: (process.env.MONAD_EXECUTOR_ADDRESS as Address) ?? TODO,
+  dexes: [
+    // { id: 'pancake-v2', kind: 'univ2', factory: <addr>, router: <addr>, feeBps: 25n }, // TODO
+    // Uniswap V3 (canonical, addrs from developers.uniswap.org), Kuru CLOB+CL → simulate path
+  ],
+  baseTokens: [
+    // TODO: USDC / USDT / WMON addresses (verify on explorer)
+  ],
+}
+
+export const CHAINS: Record<string, ChainConfig> = { hyperevm: HYPEREVM, monad: MONAD }
 
 export function loadChain(name: string): ChainConfig {
   const c = CHAINS[name]
