@@ -84,6 +84,17 @@ export function detectTwoHop(pools: Pool[], baseTokens: Address[]): Candidate[] 
  * V3 legs need the QuoterV2 to size, and every gap must still clear both pools' fees + gas
  * (checked in simulate). Complements detectTwoHop's exact V2↔V2 sizing.
  */
+/** Above this a "gap" is a broken/empty pool, not arbitrage (real cross-pool gaps are small). */
+const SANE_MAX_GAP_BPS = 3000
+
+/** A pool has enough liquidity for its price to be trustworthy. Running against real chain data
+ *  showed empty/uninitialized pools produce garbage prices (5e52 bps "gaps") — filter them out. */
+function priceIsTrustworthy(p: Pool): boolean {
+  if (p.kind === 'univ2') return p.reserve0 > 0n && p.reserve1 > 0n
+  if (p.kind === 'univ3') return p.liquidity != null && p.liquidity > 0n
+  return false
+}
+
 export function detectCrossKind(pools: Pool[], baseTokens: Address[], minGapBps: number): GapCandidate[] {
   const base = new Set(baseTokens.map((t) => t.toLowerCase()))
   const byPair = new Map<PairKey, Pool[]>()
@@ -94,21 +105,22 @@ export function detectCrossKind(pools: Pool[], baseTokens: Address[], minGapBps:
 
   const out: GapCandidate[] = []
   for (const [pair, ps] of byPair) {
-    if (ps.length < 2) continue
     const [t0, t1] = pair.split(':') as [Address, Address]
     const loanToken = base.has(t0) ? t0 : base.has(t1) ? t1 : undefined
     if (!loanToken) continue
 
-    // price = token1/token0 (Q96), same orientation for all pools of this sorted pair
-    const priced = ps.map((p) => ({ p, price: spotPriceX96(p) })).filter((x) => x.price > 0n)
+    // only pools with real liquidity have trustworthy prices
+    const priced = ps
+      .filter(priceIsTrustworthy)
+      .map((p) => ({ p, price: spotPriceX96(p) }))
+      .filter((x) => x.price > 0n)
     if (priced.length < 2) continue
     priced.sort((a, b) => (a.price > b.price ? 1 : -1))
     const lo = priced[0]!
     const hi = priced[priced.length - 1]!
     const gapBps = Number(((hi.price - lo.price) * 10_000n) / lo.price)
-    if (gapBps < minGapBps) continue
+    if (gapBps < minGapBps || gapBps > SANE_MAX_GAP_BPS) continue // too small, or a broken pool
 
-    // buy `other` where token1/token0 makes it cheapest, sell where dearest (orientation refined in build)
     out.push({ pair, loanToken, poolLow: lo.p.address, poolHigh: hi.p.address, gapBps })
   }
   return out.sort((a, b) => b.gapBps - a.gapBps)

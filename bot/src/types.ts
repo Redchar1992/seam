@@ -13,6 +13,7 @@ export interface Pool {
   reserve1: bigint // univ2
   feeBps: bigint // univ2 fee (bps)
   sqrtPriceX96?: bigint // univ3 spot (from slot0), for cheap cross-kind gap detection
+  liquidity?: bigint // univ3 active liquidity — 0 ⇒ empty/uninitialized, prices are garbage
   v3Fee?: number // univ3 fee tier (native uint24: 500/3000/10000)
   quoter?: Address // univ3 QuoterV2 for exact sizing
   updatedBlock: bigint

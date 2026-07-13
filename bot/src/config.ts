@@ -27,7 +27,8 @@ export interface ChainConfig {
   aavePool: Address // Aave-v3-style provider (HyperLend); Provider.Aave (owed = amount + premium)
   executor: Address // deployed ArbExecutor
   dexes: DexConfig[]
-  baseTokens: Address[] // preferred numeraires to borrow/settle (e.g. USDC, WHYPE)
+  baseTokens: Address[] // numeraires to borrow/settle (deepest stables + WHYPE)
+  tokens: Address[] // liquid tokens to watch; pairs = baseTokens × tokens
 }
 
 const TODO = '0x0000000000000000000000000000000000000000' as Address
@@ -70,9 +71,21 @@ export const HYPEREVM: ChainConfig = {
     },
     // KittenSwap (Velodrome-style) — TODO enumerate + verify if pursuing that venue
   ],
+  // Numeraires (borrow/settle). All VERIFIED on-chain (symbol+decimals) via discover-tokens.ts.
   baseTokens: [
-    '0xb8ce59fc3717ada4c02eadf9682a9e934f625ebb', // USDT0 — VERIFIED (symbol USD₮0, 6 dec)
-    '0x5555555555555555555555555555555555555555', // WHYPE — VERIFIED (18 dec)
+    '0xb8ce59fc3717ada4c02eadf9682a9e934f625ebb', // USDT0 (6)
+    '0xb88339CB7199b77E23DB6E890353E22632Ba630f', // USDC (6, Circle)
+    '0x5555555555555555555555555555555555555555', // WHYPE (18)
+  ],
+  // Liquid tokens to watch (pairs = baseTokens × tokens). VERIFIED as hub tokens on HyperSwap V2.
+  tokens: [
+    '0xb8ce59fc3717ada4c02eadf9682a9e934f625ebb', // USDT0 (6)
+    '0xb88339CB7199b77E23DB6E890353E22632Ba630f', // USDC (6)
+    '0x5555555555555555555555555555555555555555', // WHYPE (18)
+    '0x02c6a2fA58cC01A18B8D9E00eA48d65E4dF26c70', // feUSD (18, Felix)
+    '0xca79db4B49f608eF54a5CB813FbEd3a6387bC645', // USDXL (18)
+    '0xfD739d4e423301CE9385c1fb8850539D657C296D', // kHYPE (18, Kinetiq LST)
+    '0x9b498C3c8A0b8CD8BA1D9851d40D186F1872b44E', // PURR (18)
   ],
 }
 
@@ -102,9 +115,8 @@ export const MONAD: ChainConfig = {
     // { id: 'pancake-v2', kind: 'univ2', factory: <addr>, router: <addr>, feeBps: 25n }, // TODO
     // Uniswap V3 (canonical, addrs from developers.uniswap.org), Kuru CLOB+CL → simulate path
   ],
-  baseTokens: [
-    // TODO: USDC / USDT / WMON addresses (verify on explorer)
-  ],
+  baseTokens: [], // TODO: USDC / USDT / WMON (verify on explorer)
+  tokens: [],
 }
 
 export const CHAINS: Record<string, ChainConfig> = { hyperevm: HYPEREVM, monad: MONAD }

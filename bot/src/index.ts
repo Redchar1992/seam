@@ -4,7 +4,7 @@ import type { Address } from 'viem'
 import { loadChain } from './config'
 import { detectCrossKind, detectTwoHop } from './detect'
 import { PoolGraph } from './graph'
-import { pairsOf, seedPools } from './load'
+import { basePairs, seedPools } from './load'
 import { buildTwoHopRoute } from './routes'
 import { simulateRoute } from './simulate'
 
@@ -25,8 +25,8 @@ async function main(): Promise<void> {
   const client = createPublicClient({ transport: http(chain.rpcUrl) })
   const graph = new PoolGraph()
 
-  // loadFromFactory: seed the graph from live V2/V3 factories for the base-token pairs.
-  const pairs = pairsOf(chain.baseTokens)
+  // loadFromFactory: seed the graph from live V2/V3 factories for base × token pairs.
+  const pairs = basePairs(chain.baseTokens, chain.tokens)
   const n = await seedPools(client, chain, pairs, graph)
   console.log(`seam ${PAPER ? 'PAPER' : 'LIVE'} on ${chain.name}: seeded ${n} pools across ${pairs.length} pair(s)`)
   for (const p of graph.all()) {

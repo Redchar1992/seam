@@ -7,6 +7,7 @@ const SYNC = parseAbiItem('event Sync(uint112 reserve0, uint112 reserve1)')
 const v2pAbi = parseAbi(['function getReserves() view returns (uint112,uint112,uint32)'])
 const v3pAbi = parseAbi([
   'function slot0() view returns (uint160,int24,uint16,uint16,uint16,uint8,bool)',
+  'function liquidity() view returns (uint128)',
 ])
 
 /**
@@ -59,8 +60,12 @@ export class PoolGraph {
             p.reserve0 = r[0]
             p.reserve1 = r[1]
           } else if (p.kind === 'univ3') {
-            const s = await client.readContract({ address: p.address, abi: v3pAbi, functionName: 'slot0' })
+            const [s, liq] = await Promise.all([
+              client.readContract({ address: p.address, abi: v3pAbi, functionName: 'slot0' }),
+              client.readContract({ address: p.address, abi: v3pAbi, functionName: 'liquidity' }),
+            ])
             p.sqrtPriceX96 = s[0]
+            p.liquidity = liq
           }
         } catch {
           // leave stale on a transient read failure

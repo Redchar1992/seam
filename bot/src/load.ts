@@ -15,6 +15,7 @@ const v3pAbi = parseAbi([
   'function slot0() view returns (uint160,int24,uint16,uint16,uint16,uint8,bool)',
   'function token0() view returns (address)',
   'function token1() view returns (address)',
+  'function liquidity() view returns (uint128)',
 ])
 
 /** All unordered pairs among the given tokens. */
@@ -22,6 +23,22 @@ export function pairsOf(tokens: Address[]): [Address, Address][] {
   const out: [Address, Address][] = []
   for (let i = 0; i < tokens.length; i++)
     for (let j = i + 1; j < tokens.length; j++) out.push([tokens[i]!, tokens[j]!])
+  return out
+}
+
+/** Pairs of (each base numeraire) × (each watched token), deduped. Every pair has a base side. */
+export function basePairs(bases: Address[], tokens: Address[]): [Address, Address][] {
+  const seen = new Set<string>()
+  const out: [Address, Address][] = []
+  for (const b of bases) {
+    for (const t of tokens) {
+      if (b.toLowerCase() === t.toLowerCase()) continue
+      const key = [b.toLowerCase(), t.toLowerCase()].sort().join(':')
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push([b, t])
+    }
+  }
   return out
 }
 
@@ -78,10 +95,11 @@ export async function seedPools(
             })
             if (addr === zeroAddress) continue
             const pool = getAddress(addr)
-            const [s, t0, t1] = await Promise.all([
+            const [s, t0, t1, liq] = await Promise.all([
               client.readContract({ address: pool, abi: v3pAbi, functionName: 'slot0' }),
               client.readContract({ address: pool, abi: v3pAbi, functionName: 'token0' }),
               client.readContract({ address: pool, abi: v3pAbi, functionName: 'token1' }),
+              client.readContract({ address: pool, abi: v3pAbi, functionName: 'liquidity' }),
             ])
             graph.add({
               address: pool,
@@ -93,6 +111,7 @@ export async function seedPools(
               reserve1: 0n,
               feeBps: 0n,
               sqrtPriceX96: s[0],
+              liquidity: liq,
               v3Fee: fee,
               ...(dex.quoter ? { quoter: dex.quoter } : {}),
               updatedBlock: block,
