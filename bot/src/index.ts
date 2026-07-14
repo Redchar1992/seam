@@ -1,4 +1,4 @@
-import { createPublicClient, http } from 'viem'
+import { createPublicClient, http, parseAbi } from 'viem'
 import type { Address } from 'viem'
 
 import { loadChain } from './config'
@@ -36,6 +36,19 @@ async function main(): Promise<void> {
 
   const flashPremiumBps = chain.aavePool && chain.aavePool !== ZERO ? 5n : 0n
 
+  // decimals for the numeraires, so probe sizes are sane per token (~$100 stable / 1 unit else)
+  const dec = new Map<string, number>()
+  for (const t of chain.baseTokens) {
+    const d = await client
+      .readContract({ address: t, abi: parseAbi(['function decimals() view returns (uint8)']), functionName: 'decimals' })
+      .catch(() => 18)
+    dec.set(t.toLowerCase(), Number(d))
+  }
+  const probeFor = (loanToken: Address): bigint => {
+    const d = dec.get(loanToken.toLowerCase()) ?? 18
+    return d <= 6 ? 100n * 10n ** BigInt(d) : 10n ** BigInt(d) // $100 for 6-dec stables, 1 unit else
+  }
+
   const tick = async (): Promise<void> => {
     await graph.refresh(client)
     const pools = graph.all()
@@ -47,18 +60,31 @@ async function main(): Promise<void> {
       if (!route) continue
       const sim = await simulateRoute(client, route, {
         flashPremiumBps,
-        gasEstimate: 400_000n,
-        gasPriceWei: await client.getGasPrice().catch(() => 0n),
+        gasCostInLoanToken: 0n, // TODO: convert native gas → loanToken and subtract
         minNetProfit: 0n,
       })
       console.log(`[${tag()}] v2x2 ${c.pair} gross=${c.grossProfit} net=${sim.netProfit} ok=${sim.ok}${reason(sim.revertReason)}`)
       if (sim.ok && !PAPER) console.log('[LIVE] would submit — build+submit path is M2')
     }
 
-    // cross-kind price-gap flags (V2↔V3); sizing/sim of V3 legs needs the QuoterV2 (config TODO)
+    // cross-kind gaps (V2↔V3): probe both directions through the REAL quoter, net of fees+gas
     const gaps = detectCrossKind(pools, chain.baseTokens, MIN_GAP_BPS)
     for (const g of gaps.slice(0, 8)) {
-      console.log(`[${tag()}] gap  ${g.pair} ${g.gapBps}bps low=${short(g.poolLow)} high=${short(g.poolHigh)} (needs quoter to size)`)
+      const amountIn = probeFor(g.loanToken)
+      let best = { net: -(2n ** 255n), dir: '' }
+      for (const [buy, sell, label] of [
+        [g.poolLow, g.poolHigh, 'lo→hi'],
+        [g.poolHigh, g.poolLow, 'hi→lo'],
+      ] as const) {
+        const route = buildTwoHopRoute(
+          { pair: g.pair, buyPool: buy, sellPool: sell, loanToken: g.loanToken, amountIn, grossProfit: 0n },
+          byAddr,
+        )
+        if (!route) continue
+        const sim = await simulateRoute(client, route, { flashPremiumBps, gasCostInLoanToken: 0n, minNetProfit: 0n })
+        if (sim.netProfit > best.net) best = { net: sim.netProfit, dir: label }
+      }
+      console.log(`[${tag()}] gap ${g.pair} ${g.gapBps}bps probe=${amountIn} best=${best.dir} net=${best.net}${best.net > 0n ? ' 🟢' : ''}`)
     }
     if (detectTwoHop(pools, chain.baseTokens).length === 0 && gaps.length === 0) {
       console.log(`[${tag()}] no candidates this tick`)

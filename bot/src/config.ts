@@ -66,7 +66,7 @@ export const HYPEREVM: ChainConfig = {
       factory: '0xB1c0fa0B789320044A6F623cFe5eBda9562602E3', // VERIFIED (getPool returns real pools)
       router: '0x4E2960a8cd19B467b82d26D83fAcb0fAE26b094D', // VERIFIED (SwapRouter, factory() matches)
       feeBps: 0n, // per-pool tiers below
-      quoter: TODO, // ❗ QuoterV2 not yet located — get from hyperevmscan HyperSwap contracts
+      quoter: '0x03A918028f22D9E1473B7959C927AD7425A45C7C', // QuoterV2 — VERIFIED (factory() matches; live quote works)
       v3Fees: [500, 3000, 10000], // VERIFIED: WHYPE/USDT0 pools exist at all three tiers
     },
     // KittenSwap (Velodrome-style) — TODO enumerate + verify if pursuing that venue

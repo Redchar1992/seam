@@ -7,10 +7,10 @@ import { quoteV3ExactInput } from './v3'
 export interface SimulateOpts {
   /** Flash-loan premium in bps (Aave/HyperLend > 0; Morpho/Balancer 0-fee = 0). */
   flashPremiumBps: bigint
-  /** Gas units the on-chain run() is expected to cost (calibrate from a real run). */
-  gasEstimate: bigint
-  gasPriceWei: bigint
-  /** Required net profit floor in loanToken after owed + gas (the real go/no-go). */
+  /** Gas cost **already converted to loanToken units** (native gas × native/loanToken price).
+   *  0 to ignore. ⚠️ Do NOT pass raw wei here — netProfit is in loanToken units, not wei. */
+  gasCostInLoanToken?: bigint
+  /** Required net profit floor in loanToken (the real go/no-go). */
   minNetProfit: bigint
 }
 
@@ -56,9 +56,10 @@ export async function simulateRoute(
 
     const finalOut = amt // back in loanToken
     const owed = route.amountIn + (route.amountIn * opts.flashPremiumBps) / 10_000n
-    const gasCost = opts.gasEstimate * opts.gasPriceWei
-    const netProfit = finalOut - owed - gasCost
-    return { ok: netProfit > opts.minNetProfit, netProfit, gasEstimate: opts.gasEstimate }
+    // All terms in loanToken units. Gas must be pre-converted to loanToken by the caller —
+    // subtracting raw wei here (native 18-dec) from a 6-dec loan token is a unit bug.
+    const netProfit = finalOut - owed - (opts.gasCostInLoanToken ?? 0n)
+    return { ok: netProfit > opts.minNetProfit, netProfit, gasEstimate: 0n }
   } catch (e) {
     return fail(String(e))
   }
