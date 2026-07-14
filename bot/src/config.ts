@@ -118,15 +118,37 @@ export const MONAD: ChainConfig = {
   chainId: 143, // VERIFIED (eth_chainId → 0x8f)
   rpcUrl: process.env.MONAD_RPC_URL ?? 'https://rpc.monad.xyz', // public fallback; dedicated node live
   wsUrl: process.env.MONAD_WS_URL,
-  morpho: TODO, // prefer a 0-fee source here (Balancer/Morpho if deployed)
-  aavePool: TODO, // Aave-fork fallback if no 0-fee source
+  morpho: TODO, // flash source TBD for live (Balancer/Morpho on Monad — verify); paper uses 0-fee
+  aavePool: TODO,
   executor: (process.env.MONAD_EXECUTOR_ADDRESS as Address) ?? TODO,
+  // All VERIFIED on-chain 2026-07-14 (scripts/verify-monad.ts): getCode + factory() cross-checks.
   dexes: [
-    // { id: 'pancake-v2', kind: 'univ2', factory: <addr>, router: <addr>, feeBps: 25n }, // TODO
-    // Uniswap V3 (canonical, addrs from developers.uniswap.org), Kuru CLOB+CL → simulate path
+    {
+      id: 'uni-v2',
+      kind: 'univ2',
+      factory: '0x182a927119D56008d921126764bF884221b10f59', // VERIFIED (21,246 pairs; router.factory() matches)
+      router: '0x4B2ab38DBF28D31D467aA8993f6c2585981D6804', // VERIFIED
+      feeBps: 30n,
+    },
+    {
+      id: 'uni-v3',
+      kind: 'univ3',
+      factory: '0x204FAca1764B154221e35c0d20aBb3c525710498', // VERIFIED (canonical Uniswap V3)
+      router: '0xfE31F71C1b106EAc32F1A19239c9a9A72ddfb900', // VERIFIED (SwapRouter02)
+      feeBps: 0n,
+      quoter: '0x661E93cca42AfacB172121EF892830cA3b70F08d', // VERIFIED (QuoterV2; factory() matches; live quote works)
+      v3Fees: [500, 3000, 10000],
+    },
   ],
-  baseTokens: [], // TODO: USDC / USDT / WMON (verify on explorer)
-  tokens: [],
+  // Only real hubs. Monad's V2 is ~all junk/meme tokens (honeypot-dense) — WMON/USDC is the liquid pair.
+  baseTokens: [
+    '0x754704Bc059F8C67012fEd69BC8A327a5aafb603', // USDC (6) — VERIFIED
+    '0x3bd359C1119dA7Da1D913D1C4D2B7c461115433A', // WMON (18) — VERIFIED (from router.WETH())
+  ],
+  tokens: [
+    '0x754704Bc059F8C67012fEd69BC8A327a5aafb603', // USDC (6)
+    '0x3bd359C1119dA7Da1D913D1C4D2B7c461115433A', // WMON (18)
+  ],
 }
 
 export const CHAINS: Record<string, ChainConfig> = { hyperevm: HYPEREVM, monad: MONAD }
