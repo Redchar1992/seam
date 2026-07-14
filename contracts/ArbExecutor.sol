@@ -1,6 +1,5 @@
-// SPDX-License-Identifier: UNLICENSED
-// PRIVATE ALPHA — do NOT open-source. Publishing a live arb executor gives away edge
-// and lets adversaries craft counter-MEV honeypots against your exact routing.
+// SPDX-License-Identifier: MIT
+// Portfolio / educational. UNAUDITED — do not use with real funds without an audit.
 pragma solidity ^0.8.24; // 0.8.24+ for EIP-1153 transient storage (Cancun/Prague)
 
 /// @dev Minimal ERC-20 surface; we never trust return values (see `_approve`/`_safeTransfer`
