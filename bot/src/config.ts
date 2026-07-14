@@ -69,7 +69,17 @@ export const HYPEREVM: ChainConfig = {
       quoter: '0x03A918028f22D9E1473B7959C927AD7425A45C7C', // QuoterV2 — VERIFIED (factory() matches; live quote works)
       v3Fees: [500, 3000, 10000], // VERIFIED: WHYPE/USDT0 pools exist at all three tiers
     },
-    // KittenSwap (Velodrome-style) — TODO enumerate + verify if pursuing that venue
+    {
+      id: 'hybra-v3',
+      kind: 'univ3',
+      factory: '0x2dC0Ec0F0db8bAF250eCccF268D7dFbF59346E5E', // VERIFIED (Uni-V3 compatible; real pools)
+      router: '0x7DB3D09fF3B398A771d0e2cdE8ac612941C9E801', // VERIFIED (has code)
+      feeBps: 0n,
+      quoter: '0x9AAa88ddd409C015F3ab3F557D3B138ec3cd66C0', // VERIFIED (factory() matches; live quote works)
+      v3Fees: [100, 500, 3000, 10000], // WHYPE/USDT0 liquid at 500; empty tiers filtered by liquidity
+    },
+    // Second DEX = real cross-DEX arb. Live check: WHYPE/USDT0 1-unit quote HyperSwap $63.02 vs Hybra $62.92.
+    // KittenSwap (Algebra) needs a dedicated adapter (getPool without fee tier) — TODO if pursuing.
   ],
   // Numeraires (borrow/settle). All VERIFIED on-chain (symbol+decimals) via discover-tokens.ts.
   baseTokens: [
